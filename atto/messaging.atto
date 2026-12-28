@@ -1,0 +1,33 @@
+// atto-messaging: Atto contract fixture — NOT_EXECUTED.
+//
+// The org language policy (README.md) names Rust and Atto as the only
+// implementation and testing languages. tests/model.rs carries the Rust
+// contract model; this file mirrors the same rules in Atto. The Atto
+// backend for this repo has not been verified yet, so every case here is
+// NOT_EXECUTED until a backend lands and this file actually runs. Skipped
+// cases never count as passing.
+use namespace messaging;
+
+// Positive: a reply is correlated to its request. A response carries the
+// request identity; an unmatched reply is a protocol error.
+pub fnc correlates(int matches_request) -> bool {
+  return matches_request == 1;
+}
+
+// Negative: bounded credits stop an overflowing pipeline. A sender holds
+// credit for each in-flight message; no credit, no send.
+pub fnc credit_available(int credit) -> bool {
+  return credit > 0;
+}
+
+// Positive: cancellation is explicit. A cancelled request stops at the
+// next checkpoint; the cancellation itself is acknowledged.
+pub fnc cancellation_acked(int cancelled_at_checkpoint) -> bool {
+  return cancelled_at_checkpoint == 1;
+}
+
+// Negative: ordering domains are respected. FIFO holds per domain, never
+// globally — a global-order claim across domains is wrong.
+pub fnc fifo_per_domain(int same_domain) -> bool {
+  return same_domain == 1;
+}
