@@ -67,3 +67,6 @@ fn delayed_ack_cannot_release_reused_sequence() {
     assert_eq!(w.reserve(2, 1), Err(Error::Exhausted));
     assert_eq!(w.available(), (1, 5));
 }
+
+pub mod mailbox;
+
