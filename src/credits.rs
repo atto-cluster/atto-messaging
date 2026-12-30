@@ -111,3 +111,77 @@ mod tests {
         assert!(matches!(stale.join().unwrap(), Err(Error::Stale)));
     }
 }
+
+/// Tracks unsubmitted grants without owning the client session. Reap from a
+/// periodic consensus tick so an idle reader cannot monopolize a permit.
+#[derive(Default)]
+pub struct Grants(Mutex<Vec<std::sync::Weak<Grant>>>);
+
+pub struct Grant {
+    term: u64,
+    expires: Instant,
+    permit: Mutex<Option<Permit>>,
+}
+
+impl Grants {
+    pub fn hold(&self, term: u64, expires: Instant, permit: Permit) -> Arc<Grant> {
+        let grant = Arc::new(Grant {
+            term,
+            expires,
+            permit: Mutex::new(Some(permit)),
+        });
+        let mut active = self.0.lock().unwrap();
+        active.retain(|item| item.strong_count() != 0);
+        active.push(Arc::downgrade(&grant));
+        grant
+    }
+
+    /// Revoke unclaimed grants on timeout or leadership loss. After claim,
+    /// the submission owns the permit and still requires a proposal-time fence.
+    pub fn reap(&self, leader: Option<u64>, now: Instant) {
+        self.0.lock().unwrap().retain(|item| {
+            let Some(g) = item.upgrade() else {
+                return false;
+            };
+            let mut slot = g.permit.lock().unwrap();
+            if leader != Some(g.term) || now >= g.expires {
+                slot.take();
+            }
+            slot.is_some()
+        });
+    }
+}
+
+impl Grant {
+    pub fn claim(&self, now: Instant) -> Option<Permit> {
+        let mut slot = self.permit.lock().unwrap();
+        let permit = slot.take()?;
+        (now < self.expires).then_some(permit)
+    }
+}
+
+#[test]
+fn idle_grants_expire_but_inflight_work_stays_charged() {
+    use std::time::Duration;
+    let c = Credits::new(1, 8);
+    c.publish(Some(3));
+    let grants = Grants::default();
+    let now = Instant::now();
+    let end = now + Duration::from_secs(1);
+    let hold = || grants.hold(3, end, c.acquire(3, 8, None).unwrap());
+    let old = hold();
+    grants.reap(Some(3), end);
+    assert!(old.claim(now).is_none());
+    let lost = hold();
+    grants.reap(None, now);
+    assert!(lost.claim(now).is_none());
+    assert!(hold().claim(end).is_none());
+    let live = hold();
+    let charged = live.claim(now).unwrap();
+    grants.reap(None, end);
+    assert!(live.claim(now).is_none());
+    assert!(matches!(c.acquire(3, 8, None), Err(Error::Full)));
+    drop(charged);
+    drop(hold());
+    assert!(c.acquire(3, 8, None).is_ok());
+}
